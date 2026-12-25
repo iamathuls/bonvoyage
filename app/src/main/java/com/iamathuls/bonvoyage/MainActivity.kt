@@ -1,6 +1,9 @@
 package com.iamathuls.bonvoyage
 
 import android.os.Bundle
+import android.content.Context
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -29,6 +32,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,9 +67,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun BonVoyageDashboard() {
+    val context = LocalContext.current
+    val securePrefs = remember(context) { runCatching { createSecurePreferences(context) }.getOrNull() }
     var showSettings by remember { mutableStateOf(false) }
-    var imo by remember { mutableStateOf("") }
-    var configuredImo by remember { mutableStateOf("") }
+    var imo by remember { mutableStateOf(securePrefs?.getString("vessel_imo", "") ?: "") }
+    var configuredImo by remember { mutableStateOf(securePrefs?.getString("vessel_imo", "") ?: "") }
+    var apiKey by remember { mutableStateOf(securePrefs?.getString("vessel_api_key", "") ?: "") }
+    var configuredApiKey by remember { mutableStateOf(securePrefs?.getString("vessel_api_key", "") ?: "") }
+    var showApiKey by remember { mutableStateOf(false) }
+    var settingsError by remember { mutableStateOf("") }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Navy) {
         Column(modifier = Modifier.fillMaxSize().padding(18.dp)) {
@@ -92,6 +104,8 @@ private fun BonVoyageDashboard() {
                     }
                     IconButton(onClick = {
                         imo = configuredImo
+                        apiKey = configuredApiKey
+                        settingsError = ""
                         showSettings = true
                     }) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
@@ -189,21 +203,21 @@ private fun BonVoyageDashboard() {
             title = { Text("Vessel settings", color = Color.White) },
             text = {
                 Column {
-                    Text("Enter the vessel IMO number. You can change it here later.", color = Muted)
+                    Text("Vessel identity and VesselAPI credentials. Update the API key here whenever it expires.", color = Muted)
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = imo,
-                        onValueChange = { value -> imo = value.filter(Char::isDigit).take(7) },
-                        label = { Text("IMO number") },
-                        singleLine = true
-                    )
+                    OutlinedTextField(value = imo, onValueChange = { value -> imo = value.filter(Char::isDigit).take(7) }, label = { Text("Vessel IMO number") }, singleLine = true)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("VesselAPI API key") }, singleLine = true, visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { TextButton(onClick = { showApiKey = !showApiKey }) { Text(if (showApiKey) "Hide" else "Show", color = Cyan) } })
+                    Spacer(Modifier.height(6.dp))
+                    Text(if (configuredApiKey.isNotBlank()) "API key saved on this tablet" else "No API key saved yet", color = Muted, fontSize = 12.sp)
+                    if (settingsError.isNotBlank()) { Text(settingsError, color = Color(0xFFFF8A80), fontSize = 12.sp) }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        configuredImo = imo
-                        showSettings = false
+                        val saved = runCatching { val prefs = securePrefs ?: createSecurePreferences(context); prefs.edit().putString("vessel_imo", imo).putString("vessel_api_key", apiKey.trim()).commit() }.getOrDefault(false)
+                        if (saved) { configuredImo = imo; configuredApiKey = apiKey.trim(); settingsError = ""; showSettings = false } else { settingsError = "Could not securely save settings. Please try again." }
                     },
                     enabled = imo.length == 7,
                     colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Navy)
@@ -217,6 +231,8 @@ private fun BonVoyageDashboard() {
         )
     }
 }
+
+private fun createSecurePreferences(context: Context) = EncryptedSharedPreferences.create(context, "bonvoyage_secure_settings", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(), EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
 
 @Composable
 private fun PortCard(
