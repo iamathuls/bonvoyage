@@ -139,13 +139,14 @@ private fun BonVoyageDashboard() {
             message = "Add your IMO and VesselAPI key in Settings."
             return
         }
+        val previousSnapshot = snapshot
         scope.launch {
             loading = true
             message = "Contacting VesselAPI…"
             try {
                 val result = withContext(Dispatchers.IO) {
                     val position = fetchVesselPosition(vesselImo, key)
-                    val previous = snapshot
+                    val previous = previousSnapshot
                     val now = System.currentTimeMillis()
                     val refreshLastPort = previous == null || now - previous.lastPortFetchedAt >= 24L * 60L * 60L * 1000L
                     if (refreshLastPort) {
@@ -162,10 +163,10 @@ private fun BonVoyageDashboard() {
                             lastPortFetchedAt = previous?.lastPortFetchedAt ?: 0L
                         )
                     } else position.copy(
-                        lastPort = previous.lastPort,
-                        lastPortEvent = previous.lastPortEvent,
-                        lastPortTimestamp = previous.lastPortTimestamp,
-                        lastPortFetchedAt = previous.lastPortFetchedAt
+                        lastPort = previous?.lastPort.orEmpty(),
+                        lastPortEvent = previous?.lastPortEvent.orEmpty(),
+                        lastPortTimestamp = previous?.lastPortTimestamp.orEmpty(),
+                        lastPortFetchedAt = previous?.lastPortFetchedAt ?: 0L
                     )
                 }
                 snapshot = result
