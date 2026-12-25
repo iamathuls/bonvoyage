@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -73,13 +76,19 @@ private data class VesselSnapshot(
     val eta: String = "",
     val reportTime: String = "",
     val fetchedTime: String = "",
+    val lastPort: String = "",
+    val lastPortEvent: String = "",
+    val lastPortTimestamp: String = "",
+    val lastPortFetchedAt: Long = 0L,
     val warning: String = ""
 ) {
     fun toJson() = JSONObject().apply {
         put("name", name); put("latitude", latitude); put("longitude", longitude)
         put("speed", speed); put("course", course); put("status", status)
         put("destination", destination); put("eta", eta); put("reportTime", reportTime)
-        put("fetchedTime", fetchedTime)
+        put("fetchedTime", fetchedTime); put("lastPort", lastPort)
+        put("lastPortEvent", lastPortEvent); put("lastPortTimestamp", lastPortTimestamp)
+        put("lastPortFetchedAt", lastPortFetchedAt)
     }
 
     companion object {
@@ -88,7 +97,9 @@ private data class VesselSnapshot(
             longitude = json.optString("longitude"), speed = json.optString("speed"),
             course = json.optString("course"), status = json.optString("status"),
             destination = json.optString("destination"), eta = json.optString("eta"),
-            reportTime = json.optString("reportTime"), fetchedTime = json.optString("fetchedTime")
+            reportTime = json.optString("reportTime"), fetchedTime = json.optString("fetchedTime"),
+            lastPort = json.optString("lastPort"), lastPortEvent = json.optString("lastPortEvent"),
+            lastPortTimestamp = json.optString("lastPortTimestamp"), lastPortFetchedAt = json.optLong("lastPortFetchedAt")
         )
     }
 }
@@ -132,7 +143,31 @@ private fun BonVoyageDashboard() {
             loading = true
             message = "Contacting VesselAPI…"
             try {
-                val result = withContext(Dispatchers.IO) { fetchVesselPosition(vesselImo, key) }
+                val result = withContext(Dispatchers.IO) {
+                    val position = fetchVesselPosition(vesselImo, key)
+                    val previous = snapshot
+                    val now = System.currentTimeMillis()
+                    val refreshLastPort = previous == null || now - previous.lastPortFetchedAt >= 24L * 60L * 60L * 1000L
+                    if (refreshLastPort) {
+                        val portEvent = runCatching { fetchLastPortEvent(vesselImo, key) }.getOrNull()
+                        if (portEvent != null) position.copy(
+                            lastPort = portEvent.port,
+                            lastPortEvent = portEvent.event,
+                            lastPortTimestamp = portEvent.timestamp,
+                            lastPortFetchedAt = now
+                        ) else position.copy(
+                            lastPort = previous?.lastPort.orEmpty(),
+                            lastPortEvent = previous?.lastPortEvent.orEmpty(),
+                            lastPortTimestamp = previous?.lastPortTimestamp.orEmpty(),
+                            lastPortFetchedAt = previous?.lastPortFetchedAt ?: 0L
+                        )
+                    } else position.copy(
+                        lastPort = previous.lastPort,
+                        lastPortEvent = previous.lastPortEvent,
+                        lastPortTimestamp = previous.lastPortTimestamp,
+                        lastPortFetchedAt = previous.lastPortFetchedAt
+                    )
+                }
                 snapshot = result
                 securePrefs?.edit()?.putString("last_vessel_snapshot", result.toJson().toString())?.apply()
                 message = "Updated from VesselAPI"
@@ -169,12 +204,18 @@ private fun BonVoyageDashboard() {
 
             Spacer(Modifier.height(14.dp))
             Box(
-                modifier = Modifier.weight(1f).fillMaxWidth().background(
-                    Brush.verticalGradient(listOf(Color(0xFF203B50), Color(0xFF102337), Color(0xFF0D1D2D))),
-                    RoundedCornerShape(22.dp)
-                ).padding(22.dp)
+                modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp))
             ) {
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                AsyncImage(
+                    model = "https://www.hafen-hamburg.de/site/assets/files/584475/9253741.jpg",
+                    contentDescription = "MONTREAL EXPRESS container ship",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                Box(Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(listOf(Color(0xCC0B1724), Color(0xB30B1724), Color(0xE60B1724)))
+                ))
+                Column(Modifier.fillMaxSize().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST AIS POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -213,7 +254,13 @@ private fun BonVoyageDashboard() {
 
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                PortCard("LAST PORT", "Not provided", "VesselAPI position endpoint", Modifier.weight(1f))
+                PortCard(
+                    "LAST PORT", snapshot?.lastPort?.ifBlank { "Not reported" } ?: "Awaiting data",
+                    listOfNotNull(
+                        snapshot?.lastPortEvent?.takeIf(String::isNotBlank),
+                        snapshot?.lastPortTimestamp?.takeIf(String::isNotBlank)
+                    ).joinToString(" • ").ifBlank { "Port call data" }, Modifier.weight(1f)
+                )
                 Column(Modifier.weight(1.15f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("VESSEL STATUS", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(5.dp))
@@ -258,6 +305,37 @@ private fun BonVoyageDashboard() {
             },
             dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel", color = Muted) } }
         )
+    }
+}
+
+private data class VesselLastPort(val port: String, val event: String, val timestamp: String)
+
+private fun fetchLastPortEvent(imo: String, apiKey: String): VesselLastPort {
+    val encodedImo = URLEncoder.encode(imo, "UTF-8")
+    val url = URL("https://api.vesselapi.com/v1/portevents/vessel/$encodedImo/last?filter.idType=imo")
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15000
+        readTimeout = 20000
+        setRequestProperty("Authorization", "Bearer $apiKey")
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val code = connection.responseCode
+        if (code == 404) return VesselLastPort("", "", "")
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) throw IllegalStateException("Last port lookup failed (HTTP $code).")
+        val event = JSONObject(body).optJSONObject("portEvent")
+            ?: return VesselLastPort("", "", "")
+        val port = event.optJSONObject("port")
+        return VesselLastPort(
+            port = port?.optString("name")?.takeIf { !it.isNullOrBlank() }.orEmpty(),
+            event = event.optString("event"),
+            timestamp = event.optString("timestamp")
+        )
+    } finally {
+        connection.disconnect()
     }
 }
 
