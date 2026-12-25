@@ -140,35 +140,45 @@ private fun BonVoyageDashboard() {
             return
         }
         val previousSnapshot = snapshot
+        val previousLastPortImo = securePrefs?.getString("last_port_imo", "").orEmpty()
         scope.launch {
             loading = true
             message = "Contacting VesselAPI…"
             try {
-                val result = withContext(Dispatchers.IO) {
+                val refreshResult = withContext(Dispatchers.IO) {
                     val position = fetchVesselPosition(vesselImo, key)
                     val previous = previousSnapshot
+                    val sameVessel = previousLastPortImo == vesselImo
                     val now = System.currentTimeMillis()
-                    val refreshLastPort = previous == null || now - previous.lastPortFetchedAt >= 24L * 60L * 60L * 1000L
+                    val refreshLastPort = !sameVessel || previous == null || now - previous.lastPortFetchedAt >= 24L * 60L * 60L * 1000L
                     if (refreshLastPort) {
                         val portEvent = runCatching { fetchLastPortEvent(vesselImo, key) }.getOrNull()
-                        if (portEvent != null) position.copy(
-                            lastPort = portEvent.port,
-                            lastPortEvent = portEvent.event,
-                            lastPortTimestamp = portEvent.timestamp,
-                            lastPortFetchedAt = now
-                        ) else position.copy(
+                        if (portEvent != null) {
+                            position.copy(
+                                lastPort = portEvent.port,
+                                lastPortEvent = portEvent.event,
+                                lastPortTimestamp = portEvent.timestamp,
+                                lastPortFetchedAt = now
+                            ) to true
+                        } else {
+                            position.copy(
+                                lastPort = if (sameVessel) previous?.lastPort.orEmpty() else "",
+                                lastPortEvent = if (sameVessel) previous?.lastPortEvent.orEmpty() else "",
+                                lastPortTimestamp = if (sameVessel) previous?.lastPortTimestamp.orEmpty() else "",
+                                lastPortFetchedAt = if (sameVessel) previous?.lastPortFetchedAt ?: 0L else 0L
+                            ) to false
+                        }
+                    } else {
+                        position.copy(
                             lastPort = previous?.lastPort.orEmpty(),
                             lastPortEvent = previous?.lastPortEvent.orEmpty(),
                             lastPortTimestamp = previous?.lastPortTimestamp.orEmpty(),
                             lastPortFetchedAt = previous?.lastPortFetchedAt ?: 0L
-                        )
-                    } else position.copy(
-                        lastPort = previous?.lastPort.orEmpty(),
-                        lastPortEvent = previous?.lastPortEvent.orEmpty(),
-                        lastPortTimestamp = previous?.lastPortTimestamp.orEmpty(),
-                        lastPortFetchedAt = previous?.lastPortFetchedAt ?: 0L
-                    )
+                        ) to false
+                    }
                 }
+                val result = refreshResult.first
+                if (refreshResult.second) securePrefs?.edit()?.putString("last_port_imo", vesselImo)?.apply()
                 snapshot = result
                 securePrefs?.edit()?.putString("last_vessel_snapshot", result.toJson().toString())?.apply()
                 message = "Updated from VesselAPI"
@@ -220,14 +230,14 @@ private fun BonVoyageDashboard() {
                     Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = snapshot?.let { vesselMovementText(it.status, displayDestination(it.destination)) }
+                        text = snapshot?.let { vesselMovementText(it.status, displayDestination(it.destination), it.lastPort) }
                             ?: if (configuredImo.isBlank()) "Vessel not configured" else "Ready to connect",
                         color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = snapshot?.eta?.takeIf(String::isNotBlank)?.let { "Arriving: ${formatEtaDate(it)}" }
-                            ?: "Arrival date unavailable",
+                        text = snapshot?.takeIf { !isBerthedStatus(it.status) }?.eta?.takeIf(String::isNotBlank)?.let { "Arriving: ${formatEtaDate(it)}" }
+                            ?: if (snapshot?.let { isBerthedStatus(it.status) } == true) "" else "Arrival date unavailable",
                         color = Color.White, fontSize = 18.sp, textAlign = TextAlign.Center
                     )
                     if (message.isNotBlank()) {
@@ -298,15 +308,18 @@ private fun BonVoyageDashboard() {
     }
 }
 
-private fun vesselMovementText(status: String, destination: String): String {
+private fun vesselMovementText(status: String, destination: String, lastPort: String): String {
     val movement = when (status.lowercase()) {
         "under way", "en route" -> "En route"
         "at anchor", "anchored" -> "Anchored"
-        "moored", "berthed" -> "Berthed at port"
+        "moored", "berthed" -> if (lastPort.isNotBlank()) "Berthed at $lastPort" else "Berthed at port"
         else -> status.ifBlank { "Position status unavailable" }
     }
     return if (movement == "En route" && destination.isNotBlank()) "$movement to $destination" else movement
 }
+
+private fun isBerthedStatus(status: String): Boolean =
+    status.trim().equals("berthed", ignoreCase = true) || status.trim().equals("moored", ignoreCase = true)
 
 private fun displayDestination(value: String): String = when (value.trim().uppercase()) {
     "CAMTR" -> "Montreal, Canada"
