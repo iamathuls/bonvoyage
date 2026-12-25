@@ -220,7 +220,7 @@ private fun BonVoyageDashboard() {
                     Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = snapshot?.let { vesselMovementText(it.status, it.destination) }
+                        text = snapshot?.let { vesselMovementText(it.status, displayDestination(it.destination)) }
                             ?: if (configuredImo.isBlank()) "Vessel not configured" else "Ready to connect",
                         color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
                     )
@@ -253,11 +253,13 @@ private fun BonVoyageDashboard() {
                     Text("VESSEL STATUS", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(5.dp))
                     Text(snapshot?.status?.ifBlank { "UNKNOWN" } ?: "AWAITING AIS", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(4.dp))
+                    Text(snapshot?.speed?.takeIf(String::isNotBlank)?.let { "Speed: ${formatSpeed(it)}" } ?: "Speed: unavailable", color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(7.dp))
                     Text("Source: VesselAPI", color = Muted, fontSize = 11.sp)
                     Text("Voyage progress unavailable", color = Muted, fontSize = 11.sp)
                 }
-                PortCard("NEXT PORT", snapshot?.destination?.ifBlank { "Not reported" } ?: "Awaiting data", snapshot?.eta?.takeIf(String::isNotBlank)?.let { "Arriving ${formatEtaDate(it)}" } ?: "Arrival date unavailable", Modifier.weight(1f), true)
+                PortCard("NEXT PORT", snapshot?.destination?.takeIf(String::isNotBlank)?.let { displayDestination(it) } ?: "Awaiting data", snapshot?.eta?.takeIf(String::isNotBlank)?.let { "Arriving ${formatEtaDate(it)}" } ?: "Arrival date unavailable", Modifier.weight(1f), true)
             }
         }
     }
@@ -304,6 +306,16 @@ private fun vesselMovementText(status: String, destination: String): String {
         else -> status.ifBlank { "Position status unavailable" }
     }
     return if (movement == "En route" && destination.isNotBlank()) "$movement to $destination" else movement
+}
+
+private fun displayDestination(value: String): String = when (value.trim().uppercase()) {
+    "CAMTR" -> "Montreal, Canada"
+    else -> value
+}
+
+private fun formatSpeed(value: String): String {
+    val speed = value.toDoubleOrNull() ?: return "$value kn"
+    return String.format(java.util.Locale.getDefault(), "%.1f kn", speed)
 }
 
 private fun formatEtaDate(value: String): String {
