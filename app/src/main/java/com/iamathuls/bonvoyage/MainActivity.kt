@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +24,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,36 +32,71 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 private val Navy = Color(0xFF0B1724)
 private val Panel = Color(0xFF14283A)
 private val Muted = Color(0xFFB7C8D8)
 private val Cyan = Color(0xFF59C8E8)
 
+private data class VesselSnapshot(
+    val name: String = "",
+    val latitude: String = "",
+    val longitude: String = "",
+    val speed: String = "",
+    val course: String = "",
+    val status: String = "",
+    val destination: String = "",
+    val eta: String = "",
+    val reportTime: String = "",
+    val fetchedTime: String = "",
+    val warning: String = ""
+) {
+    fun toJson() = JSONObject().apply {
+        put("name", name); put("latitude", latitude); put("longitude", longitude)
+        put("speed", speed); put("course", course); put("status", status)
+        put("destination", destination); put("eta", eta); put("reportTime", reportTime)
+        put("fetchedTime", fetchedTime)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = VesselSnapshot(
+            name = json.optString("name"), latitude = json.optString("latitude"),
+            longitude = json.optString("longitude"), speed = json.optString("speed"),
+            course = json.optString("course"), status = json.optString("status"),
+            destination = json.optString("destination"), eta = json.optString("eta"),
+            reportTime = json.optString("reportTime"), fetchedTime = json.optString("fetchedTime")
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                BonVoyageDashboard()
-            }
-        }
+        setContent { MaterialTheme { BonVoyageDashboard() } }
     }
 }
 
@@ -69,13 +104,45 @@ class MainActivity : ComponentActivity() {
 private fun BonVoyageDashboard() {
     val context = LocalContext.current
     val securePrefs = remember(context) { runCatching { createSecurePreferences(context) }.getOrNull() }
+    val scope = rememberCoroutineScope()
     var showSettings by remember { mutableStateOf(false) }
     var imo by remember { mutableStateOf(securePrefs?.getString("vessel_imo", "") ?: "") }
-    var configuredImo by remember { mutableStateOf(securePrefs?.getString("vessel_imo", "") ?: "") }
+    var configuredImo by remember { mutableStateOf(imo) }
     var apiKey by remember { mutableStateOf(securePrefs?.getString("vessel_api_key", "") ?: "") }
-    var configuredApiKey by remember { mutableStateOf(securePrefs?.getString("vessel_api_key", "") ?: "") }
+    var configuredApiKey by remember { mutableStateOf(apiKey) }
     var showApiKey by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var snapshot by remember {
+        mutableStateOf(runCatching {
+            securePrefs?.getString("last_vessel_snapshot", null)?.let { VesselSnapshot.fromJson(JSONObject(it)) }
+        }.getOrNull())
+    }
+
+    fun refreshVessel() {
+        if (loading) return
+        val key = configuredApiKey.trim()
+        val vesselImo = configuredImo.trim()
+        if (key.isBlank() || vesselImo.length != 7) {
+            message = "Add your IMO and VesselAPI key in Settings."
+            return
+        }
+        scope.launch {
+            loading = true
+            message = "Contacting VesselAPI…"
+            try {
+                val result = withContext(Dispatchers.IO) { fetchVesselPosition(vesselImo, key) }
+                snapshot = result
+                securePrefs?.edit()?.putString("last_vessel_snapshot", result.toJson().toString())?.apply()
+                message = "Updated from VesselAPI"
+            } catch (e: Exception) {
+                message = e.message ?: "Could not retrieve vessel data."
+            } finally {
+                loading = false
+            }
+        }
+    }
 
     Surface(modifier = Modifier.fillMaxSize(), color = Navy) {
         Column(modifier = Modifier.fillMaxSize().padding(18.dp)) {
@@ -85,167 +152,189 @@ private fun BonVoyageDashboard() {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text(
-                        text = if (configuredImo.isBlank()) "BONVOYAGE" else "VESSEL TRACKER",
-                        color = Color.White,
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    )
-                    Text(
-                        text = if (configuredImo.isBlank()) "Your voyage, at a glance" else "IMO $configuredImo",
-                        color = Muted,
-                        fontSize = 14.sp
-                    )
+                    Text(if (snapshot?.name?.isNotBlank() == true) snapshot!!.name else "BONVOYAGE", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text(if (configuredImo.isBlank()) "Your voyage, at a glance" else "IMO $configuredImo  •  AIS VESSEL TRACKING", color = Muted, fontSize = 14.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { /* AIS refresh will be connected in a later stage. */ }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
+                    if (loading) CircularProgressIndicator(modifier = Modifier.width(24.dp).height(24.dp), color = Cyan, strokeWidth = 2.dp)
+                    IconButton(onClick = { refreshVessel() }, enabled = !loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh vessel data", tint = Color.White)
                     }
                     IconButton(onClick = {
-                        imo = configuredImo
-                        apiKey = configuredApiKey
-                        settingsError = ""
-                        showSettings = true
-                    }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+                        imo = configuredImo; apiKey = configuredApiKey
+                        settingsError = ""; showSettings = true
+                    }) { Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White) }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().background(
+                    Brush.verticalGradient(listOf(Color(0xFF203B50), Color(0xFF102337), Color(0xFF0D1D2D))),
+                    RoundedCornerShape(22.dp)
+                ).padding(22.dp)
+            ) {
+                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST AIS POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = snapshot?.let { if (it.latitude.isNotBlank() && it.longitude.isNotBlank()) "${it.latitude}, ${it.longitude}" else "Position unavailable" }
+                            ?: if (configuredImo.isBlank()) "VESSEL NOT CONFIGURED" else "READY TO CONNECT",
+                        color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = snapshot?.let {
+                            listOfNotNull(
+                                it.status.takeIf(String::isNotBlank),
+                                it.speed.takeIf(String::isNotBlank)?.let { v -> "$v kn" },
+                                it.course.takeIf(String::isNotBlank)?.let { v -> "Course $v°" }
+                            ).joinToString("  •  ").ifBlank { "AIS details unavailable" }
+                        } ?: "Tap refresh to retrieve the latest report.",
+                        color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = snapshot?.reportTime?.takeIf(String::isNotBlank)?.let { "AIS report: $it" } ?: "No AIS report loaded yet",
+                        color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center
+                    )
+                    if (snapshot?.fetchedTime?.isNotBlank() == true) {
+                        Text("Retrieved: ${snapshot!!.fetchedTime}", color = Muted, fontSize = 12.sp)
+                    }
+                    if (message.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(message, color = if (message.startsWith("Updated")) Cyan else Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                    if (snapshot?.warning?.isNotBlank() == true) {
+                        Text(snapshot!!.warning, color = Color(0xFFFFCC80), fontSize = 12.sp)
                     }
                 }
             }
 
             Spacer(Modifier.height(14.dp))
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xFF203B50), Color(0xFF102337), Color(0xFF0D1D2D))
-                        ),
-                        RoundedCornerShape(22.dp)
-                    )
-                    .padding(22.dp)
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = if (configuredImo.isBlank()) "VESSEL NOT CONFIGURED" else "VESSEL PROFILE SAVED",
-                        color = Cyan,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = if (configuredImo.isBlank()) "Add an IMO number in Settings" else "Vessel lookup will be connected next",
-                        color = Color.White,
-                        fontSize = 25.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Ship photograph and live voyage information will appear here.",
-                        color = Muted,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PortCard(
-                    title = "LAST PORT",
-                    port = "Awaiting data",
-                    detail = "Departure not available",
-                    modifier = Modifier.weight(1f)
-                )
-                Column(
-                    modifier = Modifier.weight(1.15f),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PortCard("LAST PORT", "Not provided", "VesselAPI position endpoint", Modifier.weight(1f))
+                Column(Modifier.weight(1.15f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("VESSEL STATUS", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Spacer(Modifier.height(5.dp))
-                    Text("AWAITING AIS DATA", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(12.dp))
-                    Box(
-                        Modifier.fillMaxWidth().height(7.dp)
-                            .background(Color(0xFF34495B), RoundedCornerShape(50))
-                    )
-                    Spacer(Modifier.height(5.dp))
+                    Text(snapshot?.status?.ifBlank { "UNKNOWN" } ?: "AWAITING AIS", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(7.dp))
+                    Text("Source: VesselAPI", color = Muted, fontSize = 11.sp)
                     Text("Voyage progress unavailable", color = Muted, fontSize = 11.sp)
                 }
-                PortCard(
-                    title = "NEXT PORT",
-                    port = "Awaiting data",
-                    detail = "ETA not available",
-                    modifier = Modifier.weight(1f),
-                    alignEnd = true
-                )
+                PortCard("NEXT PORT", snapshot?.destination?.ifBlank { "Not reported" } ?: "Awaiting data", snapshot?.eta?.takeIf(String::isNotBlank)?.let { "ETA $it" } ?: "ETA not reported", Modifier.weight(1f), true)
             }
         }
     }
 
     if (showSettings) {
         AlertDialog(
-            onDismissRequest = { showSettings = false },
-            containerColor = Panel,
+            onDismissRequest = { showSettings = false }, containerColor = Panel,
             title = { Text("Vessel settings", color = Color.White) },
             text = {
                 Column {
-                    Text("Vessel identity and VesselAPI credentials. Update the API key here whenever it expires.", color = Muted)
+                    Text("Vessel identity and VesselAPI credentials. Your API key remains stored securely on this tablet.", color = Muted)
                     Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(value = imo, onValueChange = { value -> imo = value.filter(Char::isDigit).take(7) }, label = { Text("Vessel IMO number") }, singleLine = true)
+                    OutlinedTextField(value = imo, onValueChange = { imo = it.filter(Char::isDigit).take(7) }, label = { Text("Vessel IMO number") }, singleLine = true)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("VesselAPI API key") }, singleLine = true, visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(), trailingIcon = { TextButton(onClick = { showApiKey = !showApiKey }) { Text(if (showApiKey) "Hide" else "Show", color = Cyan) } })
                     Spacer(Modifier.height(6.dp))
                     Text(if (configuredApiKey.isNotBlank()) "API key saved on this tablet" else "No API key saved yet", color = Muted, fontSize = 12.sp)
-                    if (settingsError.isNotBlank()) { Text(settingsError, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+                    if (settingsError.isNotBlank()) Text(settingsError, color = Color(0xFFFF8A80), fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val saved = runCatching { val prefs = securePrefs ?: createSecurePreferences(context); prefs.edit().putString("vessel_imo", imo).putString("vessel_api_key", apiKey.trim()).commit() }.getOrDefault(false)
-                        if (saved) { configuredImo = imo; configuredApiKey = apiKey.trim(); settingsError = ""; showSettings = false } else { settingsError = "Could not securely save settings. Please try again." }
-                    },
-                    enabled = imo.length == 7,
-                    colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Navy)
-                ) { Text("Save IMO") }
+                Button(onClick = {
+                    val saved = runCatching {
+                        val prefs = securePrefs ?: createSecurePreferences(context)
+                        prefs.edit().putString("vessel_imo", imo).putString("vessel_api_key", apiKey.trim()).commit()
+                    }.getOrDefault(false)
+                    if (saved) {
+                        configuredImo = imo; configuredApiKey = apiKey.trim()
+                        settingsError = ""; showSettings = false
+                        message = "Settings saved. Tap refresh to load AIS data."
+                    } else settingsError = "Could not securely save settings. Please try again."
+                }, enabled = imo.length == 7, colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Navy)) { Text("Save settings") }
             },
-            dismissButton = {
-                TextButton(onClick = { showSettings = false }) {
-                    Text("Cancel", color = Muted)
-                }
-            }
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel", color = Muted) } }
         )
     }
 }
 
-private fun createSecurePreferences(context: Context) = EncryptedSharedPreferences.create(context, "bonvoyage_secure_settings", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(), EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+private fun fetchVesselPosition(imo: String, apiKey: String): VesselSnapshot {
+    val encodedImo = URLEncoder.encode(imo, "UTF-8")
+    val url = URL("https://api.vesselapi.com/v1/vessel/$encodedImo/position?filter.idType=imo")
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15000
+        readTimeout = 20000
+        setRequestProperty("Authorization", "Bearer $apiKey")
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) {
+            val apiMessage = runCatching {
+                val error = JSONObject(body).optJSONObject("error")
+                error?.optString("message")?.takeIf(String::isNotBlank)
+            }.getOrNull()
+            throw IllegalStateException(when (code) {
+                401 -> "VesselAPI rejected the key. Check or replace it in Settings."
+                403 -> "VesselAPI access is forbidden for this key or plan."
+                404 -> "No AIS position found within VesselAPI's 80-hour position window."
+                429 -> "VesselAPI quota or rate limit reached. Please wait for the limit to reset."
+                else -> apiMessage ?: "VesselAPI request failed (HTTP $code)."
+            })
+        }
+        val root = JSONObject(body)
+        val position = root.optJSONObject("vesselPosition") ?: throw IllegalStateException("VesselAPI returned no vesselPosition data.")
+        val eta = root.optJSONObject("vesselEta")
+        val vessel = root.optJSONObject("vessel")
+        val navStatus = when (position.optInt("nav_status", -1)) {
+            0 -> "Under way"
+            1 -> "At anchor"
+            5 -> "Moored"
+            2 -> "Not under command"
+            3 -> "Restricted manoeuvrability"
+            4 -> "Constrained by draught"
+            6 -> "Aground"
+            7 -> "Fishing"
+            8 -> "Under way (sailing)"
+            else -> ""
+        }
+        val fetched = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss 'local'", java.util.Locale.getDefault()).format(java.util.Date())
+        val warning = if (position.optBoolean("suspected_glitch", false)) "Warning: VesselAPI flagged this position as potentially unreliable." else ""
+        return VesselSnapshot(
+            name = vessel?.optString("name")?.takeIf { !it.isNullOrBlank() } ?: position.optString("vessel_name"),
+            latitude = position.opt("latitude").takeUnless { it == null || it == JSONObject.NULL }?.toString().orEmpty(),
+            longitude = position.opt("longitude").takeUnless { it == null || it == JSONObject.NULL }?.toString().orEmpty(),
+            speed = position.opt("sog").takeUnless { it == null || it == JSONObject.NULL }?.toString().orEmpty(),
+            course = position.opt("cog").takeUnless { it == null || it == JSONObject.NULL }?.toString().orEmpty(),
+            status = navStatus,
+            destination = eta?.optString("destination")?.takeIf { !it.isNullOrBlank() }.orEmpty(),
+            eta = eta?.optString("eta")?.takeIf { !it.isNullOrBlank() }.orEmpty(),
+            reportTime = position.optString("timestamp"),
+            fetchedTime = fetched,
+            warning = warning
+        )
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun createSecurePreferences(context: Context) = EncryptedSharedPreferences.create(
+    context, "bonvoyage_secure_settings",
+    MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+)
 
 @Composable
-private fun PortCard(
-    title: String,
-    port: String,
-    detail: String,
-    modifier: Modifier = Modifier,
-    alignEnd: Boolean = false
-) {
+private fun PortCard(title: String, port: String, detail: String, modifier: Modifier = Modifier, alignEnd: Boolean = false) {
     Column(
-        modifier = modifier
-            .background(Panel, RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+        modifier = modifier.background(Panel, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start
     ) {
         Text(title, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
