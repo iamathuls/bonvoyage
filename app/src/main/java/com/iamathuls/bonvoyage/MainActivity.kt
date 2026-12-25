@@ -175,7 +175,7 @@ private fun BonVoyageDashboard() {
                     title = "NEXT PORT",
                     port = "Awaiting data",
                     detail = "ETA not available",
-                    modifier = Modifier.weight(1.dp),
+                    modifier = Modifier.weight(1f),
                     alignEnd = true
                 )
             }
