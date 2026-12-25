@@ -217,32 +217,19 @@ private fun BonVoyageDashboard() {
                     Brush.verticalGradient(listOf(Color(0xCC0B1724), Color(0xB30B1724), Color(0xE60B1724)))
                 ))
                 Column(Modifier.fillMaxSize().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST AIS POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text(if (snapshot == null) "VESSEL TRACKING" else "LATEST POSITION", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = snapshot?.let { if (it.latitude.isNotBlank() && it.longitude.isNotBlank()) "${it.latitude}, ${it.longitude}" else "Position unavailable" }
-                            ?: if (configuredImo.isBlank()) "VESSEL NOT CONFIGURED" else "READY TO CONNECT",
+                        text = snapshot?.let { vesselMovementText(it.status, it.destination) }
+                            ?: if (configuredImo.isBlank()) "Vessel not configured" else "Ready to connect",
                         color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = snapshot?.let {
-                            listOfNotNull(
-                                it.status.takeIf(String::isNotBlank),
-                                it.speed.takeIf(String::isNotBlank)?.let { v -> "$v kn" },
-                                it.course.takeIf(String::isNotBlank)?.let { v -> "Course $v°" }
-                            ).joinToString("  •  ").ifBlank { "AIS details unavailable" }
-                        } ?: "Tap refresh to retrieve the latest report.",
-                        color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center
+                        text = snapshot?.eta?.takeIf(String::isNotBlank)?.let { "Arriving: ${formatEtaDate(it)}" }
+                            ?: "Arrival date unavailable",
+                        color = Color.White, fontSize = 18.sp, textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = snapshot?.reportTime?.takeIf(String::isNotBlank)?.let { "AIS report: $it" } ?: "No AIS report loaded yet",
-                        color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center
-                    )
-                    if (snapshot?.fetchedTime?.isNotBlank() == true) {
-                        Text("Retrieved: ${snapshot!!.fetchedTime}", color = Muted, fontSize = 12.sp)
-                    }
                     if (message.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Text(message, color = if (message.startsWith("Updated")) Cyan else Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
@@ -270,7 +257,7 @@ private fun BonVoyageDashboard() {
                     Text("Source: VesselAPI", color = Muted, fontSize = 11.sp)
                     Text("Voyage progress unavailable", color = Muted, fontSize = 11.sp)
                 }
-                PortCard("NEXT PORT", snapshot?.destination?.ifBlank { "Not reported" } ?: "Awaiting data", snapshot?.eta?.takeIf(String::isNotBlank)?.let { "ETA $it" } ?: "ETA not reported", Modifier.weight(1f), true)
+                PortCard("NEXT PORT", snapshot?.destination?.ifBlank { "Not reported" } ?: "Awaiting data", snapshot?.eta?.takeIf(String::isNotBlank)?.let { "Arriving ${formatEtaDate(it)}" } ?: "Arrival date unavailable", Modifier.weight(1f), true)
             }
         }
     }
@@ -307,6 +294,23 @@ private fun BonVoyageDashboard() {
             dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel", color = Muted) } }
         )
     }
+}
+
+private fun vesselMovementText(status: String, destination: String): String {
+    val movement = when (status.lowercase()) {
+        "under way", "en route" -> "En route"
+        "at anchor", "anchored" -> "Anchored"
+        "moored", "berthed" -> "Berthed at port"
+        else -> status.ifBlank { "Position status unavailable" }
+    }
+    return if (movement == "En route" && destination.isNotBlank()) "$movement to $destination" else movement
+}
+
+private fun formatEtaDate(value: String): String {
+    val datePart = value.trim().take(10)
+    return runCatching {
+        java.time.LocalDate.parse(datePart).format(java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy", java.util.Locale.getDefault()))
+    }.getOrDefault(datePart.ifBlank { value })
 }
 
 private data class VesselLastPort(val port: String, val event: String, val timestamp: String)
@@ -372,9 +376,9 @@ private fun fetchVesselPosition(imo: String, apiKey: String): VesselSnapshot {
         val eta = root.optJSONObject("vesselEta")
         val vessel = root.optJSONObject("vessel")
         val navStatus = when (position.optInt("nav_status", -1)) {
-            0 -> "Under way"
-            1 -> "At anchor"
-            5 -> "Moored"
+            0 -> "En route"
+            1 -> "Anchored"
+            5 -> "Berthed"
             2 -> "Not under command"
             3 -> "Restricted manoeuvrability"
             4 -> "Constrained by draught"
