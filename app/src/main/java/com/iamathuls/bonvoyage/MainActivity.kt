@@ -1,6 +1,8 @@
 package com.iamathuls.bonvoyage
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -8,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -125,10 +128,48 @@ private fun BonVoyageDashboard() {
     var settingsError by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var shipImageUrl by remember { mutableStateOf(if (securePrefs?.getString("ship_image_imo", "") == imo) securePrefs?.getString("ship_image_url", "").orEmpty() else "") }
+    var shipImageCredit by remember { mutableStateOf(if (securePrefs?.getString("ship_image_imo", "") == imo) securePrefs?.getString("ship_image_credit", "").orEmpty() else "") }
+    var shipImagePageUrl by remember { mutableStateOf(if (securePrefs?.getString("ship_image_imo", "") == imo) securePrefs?.getString("ship_image_page_url", "").orEmpty() else "") }
+    var imageLookupInProgress by remember { mutableStateOf(false) }
     var snapshot by remember {
         mutableStateOf(runCatching {
             securePrefs?.getString("last_vessel_snapshot", null)?.let { VesselSnapshot.fromJson(JSONObject(it)) }
         }.getOrNull())
+    }
+
+    fun searchAndCacheVesselImage(vesselImo: String, vesselName: String) {
+        val cachedImo = securePrefs?.getString("ship_image_imo", "").orEmpty()
+        val cachedUrl = securePrefs?.getString("ship_image_url", "").orEmpty()
+        if (cachedImo == vesselImo && cachedUrl.isNotBlank()) return
+        if (imageLookupInProgress || vesselName.isBlank()) return
+        scope.launch {
+            imageLookupInProgress = true
+            val found = withContext(Dispatchers.IO) {
+                runCatching { findVesselImage(vesselImo, vesselName) }.getOrNull()
+            }
+            if (configuredImo == vesselImo) {
+                if (found != null) {
+                    shipImageUrl = found.imageUrl
+                    shipImageCredit = found.credit
+                    shipImagePageUrl = found.pageUrl
+                    securePrefs?.edit()
+                        ?.putString("ship_image_imo", vesselImo)
+                        ?.putString("ship_image_url", found.imageUrl)
+                        ?.putString("ship_image_credit", found.credit)
+                        ?.putString("ship_image_page_url", found.pageUrl)
+                        ?.apply()
+                } else {
+                    shipImageUrl = ""
+                    shipImageCredit = ""
+                    shipImagePageUrl = ""
+                    securePrefs?.edit()
+                        ?.remove("ship_image_imo")?.remove("ship_image_url")
+                        ?.remove("ship_image_credit")?.remove("ship_image_page_url")?.apply()
+                }
+            }
+            imageLookupInProgress = false
+        }
     }
 
     fun refreshVessel() {
@@ -180,6 +221,7 @@ private fun BonVoyageDashboard() {
                 val result = refreshResult.first
                 if (refreshResult.second) securePrefs?.edit()?.putString("last_port_imo", vesselImo)?.apply()
                 snapshot = result
+                searchAndCacheVesselImage(vesselImo, result.name)
                 securePrefs?.edit()?.putString("last_vessel_snapshot", result.toJson().toString())?.apply()
                 message = "Updated from VesselAPI"
             } catch (e: Exception) {
@@ -217,12 +259,14 @@ private fun BonVoyageDashboard() {
             Box(
                 modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(22.dp))
             ) {
-                AsyncImage(
-                    model = "https://www.hafen-hamburg.de/site/assets/files/584475/9253741.jpg",
-                    contentDescription = "MONTREAL EXPRESS container ship",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
+                if (shipImageUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = shipImageUrl,
+                        contentDescription = snapshot?.name?.let { "$it vessel photograph" } ?: "Vessel photograph",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
                 Box(Modifier.fillMaxSize().background(
                     Brush.verticalGradient(listOf(Color(0xCC0B1724), Color(0xB30B1724), Color(0xE60B1724)))
                 ))
@@ -247,6 +291,18 @@ private fun BonVoyageDashboard() {
                     if (snapshot?.warning?.isNotBlank() == true) {
                         Text(snapshot!!.warning, color = Color(0xFFFFCC80), fontSize = 12.sp)
                     }
+                }
+                if (shipImageCredit.isNotBlank()) {
+                    Text(
+                        text = "Photo: $shipImageCredit · Wikimedia Commons",
+                        modifier = Modifier.align(Alignment.BottomStart).padding(12.dp).clickable {
+                            if (shipImagePageUrl.isNotBlank()) {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(shipImagePageUrl))) }
+                            }
+                        },
+                        color = Color.White.copy(alpha = 0.82f),
+                        fontSize = 10.sp
+                    )
                 }
             }
 
@@ -297,7 +353,13 @@ private fun BonVoyageDashboard() {
                         prefs.edit().putString("vessel_imo", imo).putString("vessel_api_key", apiKey.trim()).commit()
                     }.getOrDefault(false)
                     if (saved) {
+                        val imoChanged = configuredImo != imo
                         configuredImo = imo; configuredApiKey = apiKey.trim()
+                        if (imoChanged) {
+                            shipImageUrl = ""; shipImageCredit = ""; shipImagePageUrl = ""
+                            securePrefs?.edit()?.remove("ship_image_imo")?.remove("ship_image_url")
+                                ?.remove("ship_image_credit")?.remove("ship_image_page_url")?.apply()
+                        }
                         settingsError = ""; showSettings = false
                         message = "Settings saved. Tap refresh to load AIS data."
                     } else settingsError = "Could not securely save settings. Please try again."
